@@ -7,22 +7,26 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
+using System.Windows.Threading;
 using Microsoft.Win32;
+
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")] // modern per-monitor scaling
 
 static class WheelGesture
 {
+    public const string AppName = "WheelGesture";
     const int Threshold = 45;      // pixels of movement before a gesture fires
     const int TurnThreshold = 60;  // pixels in a new direction, without pausing, before the next one fires
     const int RestMs = 200;        // a pause this long allows the same direction to fire again
     const int RestPixels = 8;      // hand jitter that still counts as a pause
     static readonly IntPtr Tag = new IntPtr(0x57474553); // marks our own injected clicks
 
-    static readonly string[] Dirs = { "Up", "Down", "Left", "Right" };
+    public static readonly string[] Dirs = { "Up", "Down", "Left", "Right" };
     static readonly string[] Defaults = { "Task View", "Show desktop", "Next desktop", "Previous desktop" };
     const ushort WIN = 0x5B, CTRL = 0x11, ALT = 0x12, SHIFT = 0x10, TAB = 0x09;
     const ushort LEFT = 0x25, UP = 0x26, RIGHT = 0x27, DOWN = 0x28;
 
-    static readonly string[] ActionNames = {
+    public static readonly string[] ActionNames = {
         "Task View", "Show desktop", "Next desktop", "Previous desktop", "Start menu",
         "Switch to last app", "Snap window left", "Snap window right", "Maximize window",
         "Minimize window", "Back", "Forward", "Close window", "Screenshot", "Do nothing" };
@@ -31,10 +35,11 @@ static class WheelGesture
         new[]{ALT,TAB}, new[]{WIN,LEFT}, new[]{WIN,RIGHT}, new[]{WIN,UP},
         new[]{WIN,DOWN}, new[]{ALT,LEFT}, new[]{ALT,RIGHT}, new[]{ALT,(ushort)0x73}, new[]{WIN,SHIFT,(ushort)'S'}, new ushort[0] };
 
-    const string SettingsKey = @"Software\WheelGesture", RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    const string SettingsKey = @"Software\" + AppName, RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
     static string[] map = new string[4];
-    static bool paused, held, fired, mirror, haveOrigin;
+    static volatile bool paused, mirror;
+    static bool held, fired, haveOrigin;
     static int dx, dy, firedAt, lastDir;
     static POINT origin;               // where the cursor is frozen while the wheel is held
     struct Move { public int t, x, y; }
@@ -42,34 +47,90 @@ static class WheelGesture
     static string logFile;             // --dry-run <file>: log instead of acting
     static HookProc proc;
     static IntPtr hook;
-    static Control ui;
+    static Control ui;                 // lives on the hook thread
+    static Dispatcher main;
+    static NotifyIcon tray;
+    public static volatile Action<int> Preview; // set while the flyout is open: show the gesture instead of doing it
 
     [STAThread]
     static void Main(string[] args)
     {
         if (args.Length >= 2 && args[0] == "--dry-run") { logFile = args[1]; mirror = args.Length > 2 && args[2] == "--mirror"; }
         bool first;
-        using (var mutex = new Mutex(true, "WheelGesture.SingleInstance", out first))
+        using (var open = new EventWaitHandle(false, EventResetMode.AutoReset, AppName + ".Open", out first))
         {
-            if (!first) { MessageBox.Show("WheelGesture is already running. Look for its icon in the system tray.", "WheelGesture"); return; }
-            try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) { }
-            using (var k = Registry.CurrentUser.OpenSubKey(SettingsKey))
-            {
-                if (k != null && logFile == null) mirror = k.GetValue("Mirror") as string == "1";
-                for (int i = 0; i < 4; i++)
-                {
-                    string v = k == null || logFile != null ? null : k.GetValue(Dirs[i]) as string;
-                    map[i] = Array.IndexOf(ActionNames, v) >= 0 ? v : Defaults[i];
-                }
-            }
-            ui = new Control(); ui.CreateControl(); var force = ui.Handle;
-            proc = OnMouse;
-            hook = SetWindowsHookEx(14, proc, GetModuleHandle(null), 0);
-            if (hook == IntPtr.Zero) { MessageBox.Show("Could not listen to the mouse (error " + Marshal.GetLastWin32Error() + ").", "WheelGesture"); return; }
-            using (var tray = BuildTray()) { Application.Run(); tray.Visible = false; }
-            UnhookWindowsHookEx(hook);
+            if (!first) { open.Set(); return; }   // already running: show its flyout instead
+            Load();
+            main = Dispatcher.CurrentDispatcher;
+            // The hook gets its own thread so drawing the UI can never make the mouse lag.
+            var thread = new Thread(RunHook) { IsBackground = true, Priority = ThreadPriority.Highest };
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            tray = new NotifyIcon { Visible = true };
+            UpdateTray();
+            tray.MouseUp += delegate { Flyout.Toggle(); };
+            ThreadPool.RegisterWaitForSingleObject(open, delegate { main.BeginInvoke((Action)OpenFlyout); }, null, -1, false);
+            Dispatcher.Run();
+            tray.Visible = false;
         }
     }
+
+    static void OpenFlyout() { Flyout.Toggle(); }
+    public static void Quit() { main.BeginInvokeShutdown(DispatcherPriority.Normal); }
+
+    static void RunHook()
+    {
+        ui = new Control(); ui.CreateControl(); var force = ui.Handle;
+        proc = OnMouse;
+        hook = SetWindowsHookEx(14, proc, GetModuleHandle(null), 0);
+        if (hook == IntPtr.Zero)
+        {
+            MessageBox.Show("Could not listen to the mouse (error " + Marshal.GetLastWin32Error() + ").", AppName);
+            Quit(); return;
+        }
+        Application.Run();
+    }
+
+    // ---- Settings ----
+
+    static void Load()
+    {
+        using (var k = Registry.CurrentUser.OpenSubKey(SettingsKey))
+        {
+            if (k != null && logFile == null) mirror = k.GetValue("Mirror") as string == "1";
+            for (int i = 0; i < 4; i++)
+            {
+                string v = k == null || logFile != null ? null : k.GetValue(Dirs[i]) as string;
+                map[i] = Array.IndexOf(ActionNames, v) >= 0 ? v : Defaults[i];
+            }
+        }
+    }
+
+    static void Save(string name, string value)
+    {
+        if (logFile != null) return;
+        using (var k = Registry.CurrentUser.CreateSubKey(SettingsKey)) k.SetValue(name, value);
+    }
+
+    // Actions are stored unmirrored; these two always deal in what really happens.
+    public static string GetAction(int dir) { return Mirrored(map[dir]); }
+    public static void SetAction(int dir, string action) { map[dir] = Mirrored(action); Save(Dirs[dir], map[dir]); }
+
+    public static bool Mirror { get { return mirror; } set { mirror = value; Save("Mirror", value ? "1" : "0"); } }
+    public static bool Paused { get { return paused; } set { paused = value; UpdateTray(); } }
+    public static bool Autostart
+    {
+        get { using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue(AppName) != null; }
+        set
+        {
+            if (logFile != null) return;
+            using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
+                if (value) k.SetValue(AppName, "\"" + Application.ExecutablePath + "\"");
+                else k.DeleteValue(AppName, false);
+        }
+    }
+
+    // ---- Mouse ----
 
     static IntPtr OnMouse(int code, IntPtr wParam, IntPtr lParam)
     {
@@ -152,7 +213,9 @@ static class WheelGesture
 
     static void Perform(int dir)
     {
-        string action = Mirrored(map[dir]);
+        string action = GetAction(dir);
+        var preview = Preview;
+        if (preview != null) { preview(dir); return; }
         if (logFile != null) { File.AppendAllText(logFile, Dirs[dir] + " -> " + action + "\n"); return; }
         var keys = ActionKeys[Array.IndexOf(ActionNames, action)];
         var list = new List<INPUT>();
@@ -182,69 +245,29 @@ static class WheelGesture
         if (l.Count > 0) SendInput((uint)l.Count, l.ToArray(), Marshal.SizeOf(typeof(INPUT)));
     }
 
-    static NotifyIcon BuildTray()
+    static void UpdateTray()
     {
-        var menu = new ContextMenuStrip();
-        Action titles = null;
-        for (int d = 0; d < 4; d++)
-        {
-            int dir = d;
-            var parent = new ToolStripMenuItem();
-            Action title = () => parent.Text = "Hold wheel + " + Dirs[dir].ToLower() + ":  " + Mirrored(map[dir]);
-            title(); titles += title;
-            foreach (var n in ActionNames)
-            {
-                string name = n;
-                var item = new ToolStripMenuItem(name);
-                item.Click += delegate {
-                    map[dir] = Mirrored(name); title();   // stored unmirrored, so the picked action is what happens
-                    using (var k = Registry.CurrentUser.CreateSubKey(SettingsKey)) k.SetValue(Dirs[dir], map[dir]);
-                };
-                parent.DropDownItems.Add(item);
-            }
-            parent.DropDownOpening += delegate { foreach (ToolStripMenuItem i in parent.DropDownItems) i.Checked = i.Text == Mirrored(map[dir]); };
-            menu.Items.Add(parent);
-        }
-        menu.Items.Add(new ToolStripSeparator());
-        var mir = new ToolStripMenuItem("Mirror desktop switching") { Checked = mirror };
-        mir.Click += delegate {
-            mirror = !mirror; mir.Checked = mirror; titles();
-            using (var k = Registry.CurrentUser.CreateSubKey(SettingsKey)) k.SetValue("Mirror", mirror ? "1" : "0");
-        };
-        menu.Items.Add(mir);
-
-        var tray = new NotifyIcon { Icon = MakeIcon(false), Text = "WheelGesture", ContextMenuStrip = menu };
-        var pause = new ToolStripMenuItem("Pause");
-        EventHandler toggle = delegate {
-            paused = !paused; held = false; pause.Checked = paused;
-            tray.Icon = MakeIcon(paused); tray.Text = paused ? "WheelGesture (paused)" : "WheelGesture";
-        };
-        pause.Click += toggle; tray.DoubleClick += toggle;
-        menu.Items.Add(pause);
-
-        var auto = new ToolStripMenuItem("Start with Windows");
-        using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) auto.Checked = k != null && k.GetValue("WheelGesture") != null;
-        auto.Click += delegate {
-            using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
-                if (auto.Checked) k.DeleteValue("WheelGesture", false);
-                else k.SetValue("WheelGesture", "\"" + Application.ExecutablePath + "\"");
-            auto.Checked = !auto.Checked;
-        };
-        menu.Items.Add(auto);
-        menu.Items.Add("Exit", null, delegate { Application.Exit(); });
-        tray.Visible = true;
-        return tray;
+        tray.Text = paused ? AppName + " (off)" : AppName;
+        var old = tray.Icon;
+        tray.Icon = MakeIcon(paused);
+        if (old != null) { DestroyIcon(old.Handle); old.Dispose(); }
     }
 
+    // A thin mouse outline that matches the Windows 11 tray icons.
     static Icon MakeIcon(bool off)
     {
+        object v = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", 0);
+        var ink = Color.FromArgb(off ? 110 : 255, v is int && (int)v == 1 ? Color.Black : Color.White);
         using (var b = new Bitmap(32, 32))
         using (var g = Graphics.FromImage(b))
-        using (var body = new SolidBrush(off ? Color.Gray : Color.FromArgb(0, 120, 215)))
+        using (var pen = new Pen(ink, 2.6f))
+        using (var wheel = new Pen(ink, 4f) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round })
+        using (var body = new System.Drawing.Drawing2D.GraphicsPath())
         {
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            g.FillEllipse(body, 5, 1, 22, 30);
-            g.FillRectangle(Brushes.White, 14, 6, 4, 10);
+            body.AddArc(6.5f, 2, 19, 19, 180, 180); body.AddArc(6.5f, 11, 19, 19, 0, 180); body.CloseFigure();
+            g.DrawPath(pen, body);
+            g.DrawLine(wheel, 16, 9, 16, 14);
             return Icon.FromHandle(b.GetHicon());
         }
     }
@@ -263,6 +286,6 @@ static class WheelGesture
     [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int c, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] i, int size);
-    [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr v);
+    [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string n);
 }

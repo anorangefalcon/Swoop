@@ -1,46 +1,27 @@
 # WheelGesture
 
-Hold the scroll wheel, move the mouse, get a Windows gesture. Works with any mouse that has a clickable wheel, like the gesture button in Logi Options but without needing a Logitech mouse.
+I wanted Logi Options gestures on my not-a-Logi mouse. I looked for a Windows app that did it, couldn't find one, and got irrationally motivated. So here we are.
 
-| Hold the wheel and move | Default action |
+**Hold the wheel. Move the mouse. Feel powerful.**
+
+![The WheelGesture flyout](docs/flyout.png)
+
+| Wheel + | You get |
 | --- | --- |
 | Up | Task View |
-| Down | Show desktop |
-| Left | Next desktop |
-| Right | Previous desktop |
-| Just click | Normal middle click |
+| Down | The desktop, and plausible deniability |
+| Left / right | Next / previous desktop |
+| Nothing | A middle click, like nature intended |
 
-Keep the wheel held to make several gestures in a row. To repeat the same direction, pause briefly and move again. One long swipe counts as one gesture.
+Every direction can be changed from the tray icon. Keep holding to chain gestures.
 
-## Options
+## Get it
 
-Right-click the tray icon to:
+Run `build.cmd`, then `WheelGesture.exe`. Windows already has the compiler, so there's nothing to install. Needs 64-bit Windows 11 (Windows 10 should work, minus the glass).
 
-- choose the action for each direction: Task View, show desktop, switch desktop, Start menu, switch app, snap, maximize, minimize, back, forward, close window, screenshot, or nothing
-- **Mirror desktop switching**, which swaps next and previous desktop
-- **Pause** (or double-click the icon)
-- **Start with Windows**
+## Fine print
 
-## Build
+- Panning with the wheel in Figma or CAD? Switch gestures off first.
+- Admin windows ignore it unless you run it as admin too.
 
-Needs 64-bit Windows with .NET Framework 4, which Windows 10 and 11 include. There is nothing else to install:
-
-```
-build.cmd
-```
-
-This creates `WheelGesture.exe`. It isn't code-signed, so Windows may warn about copies downloaded from the internet.
-
-## Limitations
-
-- Dragging with the wheel held inside an app (panning in Figma or CAD, for example) doesn't work while WheelGesture is active. Pause it first.
-- It can't respond while an app running as administrator is in front, unless WheelGesture also runs as administrator.
-- If you move the exe, turn **Start with Windows** off and on again.
-
-## Uninstall
-
-Turn off **Start with Windows**, exit from the tray menu and delete the exe. Settings are stored in the registry under `HKEY_CURRENT_USER\Software\WheelGesture`.
-
-## License
-
-[MIT](LICENSE)
+[MIT](LICENSE). Your mouse's brand is safe with us.
