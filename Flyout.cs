@@ -39,7 +39,7 @@ class Flyout : Window
     Flyout()
     {
         workArea = System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position).WorkingArea;
-        Title = WheelGesture.AppName;
+        Title = Swoop.AppName;
         WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize; ShowInTaskbar = false; Topmost = true;
         SizeToContent = SizeToContent.WidthAndHeight; WindowStartupLocation = WindowStartupLocation.Manual;
         Background = Brushes.Transparent;
@@ -47,19 +47,19 @@ class Flyout : Window
         using (var s = typeof(Flyout).Assembly.GetManifestResourceStream("Flyout.xaml")) root = (FrameworkElement)XamlReader.Load(s);
         Content = root;
 
-        Get<TextBlock>("AppTitle").Text = WheelGesture.AppName;
+        Get<TextBlock>("AppTitle").Text = Swoop.AppName;
         for (int i = 0; i < 4; i++)
         {
             int dir = i;
-            tiles[i] = Get<Button>(WheelGesture.Dirs[i]);
+            tiles[i] = Get<Button>(Swoop.Dirs[i]);
             tiles[i].Click += delegate { OpenPicker(dir); };
         }
-        Bind("Enabled", !WheelGesture.Paused, v => WheelGesture.Paused = !v);
-        Bind("Mirror", WheelGesture.Mirror, v => WheelGesture.Mirror = v);
-        Bind("Autostart", WheelGesture.Autostart, v => WheelGesture.Autostart = v);
+        Bind("Enabled", !Swoop.Paused, v => Swoop.Paused = !v);
+        Bind("Mirror", Swoop.Mirror, v => Swoop.Mirror = v);
+        Bind("Autostart", Swoop.Autostart, v => Swoop.Autostart = v);
         AutomationProperties.SetName(Get<CheckBox>("Enabled"), "Gestures");
         Get<Button>("Back").Click += delegate { ClosePicker(); };
-        Get<Button>("Exit").Click += delegate { WheelGesture.Quit(); };
+        Get<Button>("Exit").Click += delegate { Swoop.Quit(); };
         Refresh();
         loading = false;
 
@@ -67,7 +67,7 @@ class Flyout : Window
         SizeChanged += delegate { Place(); };
         ContentRendered += delegate { Place(); Dwm(13, 0); SlideUp(); };
         Deactivated += delegate { if (!closing) Close(); };
-        Closing += delegate { closing = true; WheelGesture.Preview = null; };
+        Closing += delegate { closing = true; Swoop.Preview = null; };
         Closed += delegate { current = null; closedAt = Environment.TickCount; };
         PreviewKeyDown += (s, e) => {
             if (e.Key != Key.Escape) return;
@@ -75,7 +75,7 @@ class Flyout : Window
             if (Get<StackPanel>("Picker").IsVisible) ClosePicker(); else Close();
         };
         // While the flyout is open, gestures light up their tile instead of acting.
-        WheelGesture.Preview = dir => Dispatcher.BeginInvoke((Action)(() => { if (!closing) Light(dir); }));
+        Swoop.Preview = dir => Dispatcher.BeginInvoke((Action)(() => { if (!closing) Light(dir); }));
     }
 
     T Get<T>(string name) where T : class { return (T)root.FindName(name); }
@@ -92,15 +92,15 @@ class Flyout : Window
     {
         for (int i = 0; i < 4; i++)
         {
-            string action = WheelGesture.GetAction(i);
+            string action = Swoop.GetAction(i);
             var panel = new StackPanel();
             panel.Children.Add(MakeIcon(action, 20));
             panel.Children.Add(new TextBlock { Text = action, FontSize = 12, Margin = new Thickness(0, 6, 0, 0), TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap });
             tiles[i].Content = panel;
             tiles[i].Padding = new Thickness(6, 0, 6, 0);
-            AutomationProperties.SetName(tiles[i], "Move " + WheelGesture.Dirs[i].ToLower() + ": " + action);
+            AutomationProperties.SetName(tiles[i], "Move " + Swoop.Dirs[i].ToLower() + ": " + action);
         }
-        bool paused = WheelGesture.Paused;
+        bool paused = Swoop.Paused;
         Get<Grid>("Compass").Opacity = paused ? 0.4 : 1;
         Get<TextBlock>("Hint").Text = paused ? "Gestures are off. The wheel works as usual." : "Hold the wheel and move to try a gesture";
     }
@@ -109,20 +109,20 @@ class Flyout : Window
     {
         return new TextBlock {
             Style = (Style)root.FindResource("Icon"), FontSize = size, HorizontalAlignment = HorizontalAlignment.Center,
-            Text = Icons[Array.IndexOf(WheelGesture.ActionNames, action)] };
+            Text = Icons[Array.IndexOf(Swoop.ActionNames, action)] };
     }
 
     void OpenPicker(int dir)
     {
         picking = dir;
-        Get<TextBlock>("PickerTitle").Text = "Hold wheel and move " + WheelGesture.Dirs[dir].ToLower();
+        Get<TextBlock>("PickerTitle").Text = "Hold wheel and move " + Swoop.Dirs[dir].ToLower();
         var list = Get<System.Windows.Controls.Primitives.UniformGrid>("Actions");
         list.Children.Clear();
         Button selected = null;
-        foreach (var n in WheelGesture.ActionNames)
+        foreach (var n in Swoop.ActionNames)
         {
             string name = n;
-            bool on = name == WheelGesture.GetAction(dir);
+            bool on = name == Swoop.GetAction(dir);
             var row = new StackPanel { Orientation = Orientation.Horizontal };
             var icon = MakeIcon(name, 16); icon.Width = 20;
             row.Children.Add(icon);
@@ -136,7 +136,7 @@ class Flyout : Window
                 icon.SetResourceReference(TextBlock.ForegroundProperty, "Accent");
             }
             AutomationProperties.SetName(b, on ? name + ", selected" : name);
-            b.Click += delegate { WheelGesture.SetAction(picking, name); Refresh(); ClosePicker(); };
+            b.Click += delegate { Swoop.SetAction(picking, name); Refresh(); ClosePicker(); };
             list.Children.Add(b);
         }
         Swap("Main", "Picker");

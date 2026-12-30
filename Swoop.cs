@@ -1,4 +1,4 @@
-// WheelGesture: hold the scroll wheel, move the mouse, get a Windows gesture. MIT licence.
+// Swoop: hold the scroll wheel, move the mouse, get a Windows gesture. MIT licence.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -12,9 +12,9 @@ using Microsoft.Win32;
 
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")] // modern per-monitor scaling
 
-static class WheelGesture
+static class Swoop
 {
-    public const string AppName = "WheelGesture";
+    public const string AppName = "Swoop";
     const int Threshold = 45;      // pixels of movement before a gesture fires
     const int TurnThreshold = 60;  // pixels in a new direction, without pausing, before the next one fires
     const int RestMs = 200;        // a pause this long allows the same direction to fire again
